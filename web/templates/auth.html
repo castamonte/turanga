@@ -1,0 +1,41 @@
+{{define "auth"}}<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{if .SetupMode}}Настройка пароля{{else}}Авторизация{{end}} - Turanga</title>
+    <link rel="alternate" type="application/atom+xml;profile=opds-catalog;kind=navigation" href="/feed" title="OPDS">
+    <link rel="stylesheet" href="/static/style.css">
+    <link rel="stylesheet" href="/static/all.min.css">
+    <script src="/static/theme-switcher.js"></script>
+</head>
+<link rel="icon" type="image/x-icon" href="/static/favicon.ico">
+<body>
+    <div class="header">
+        <h1>{{if .SetupMode}}Настройка пароля{{else}}Авторизация{{end}}</h1>
+        <div>
+            <a href="/" class="back-link" title="Показать все книги">
+                <i class="fas fa-home"></i>
+            </a>
+        </div>
+    </div>
+    
+    <div class="auth-container">
+        <form method="POST" class="auth-form">
+            <h2>{{if .SetupMode}}Задайте пароль администратора{{else}}Введите пароль{{end}}</h2>
+            {{if .SetupMode}}
+            <p class="auth-hint">Это первый запуск. Пароль можно задать только с локального адреса. После настройки веб-интерфейс станет доступен через I2P.</p>
+            {{end}}
+            {{if .ErrorMessage}}
+            <div class="error-message">{{.ErrorMessage}}</div>
+            {{end}}
+            <div class="form-group">
+                <label for="password">Пароль:</label>
+                <input type="password" id="password" name="password" required {{if .SetupMode}}minlength="4"{{end}}>
+            </div>
+            <button type="submit" class="auth-button">{{if .SetupMode}}Сохранить пароль{{else}}Войти{{end}}</button>
+        </form>
+    </div>
+</body>
+</html>
+{{end}}

@@ -1,0 +1,23 @@
+# Артефакты сборки
+/fry
+/turanga
+/migrate
+/nibbler
+/smelloscope
+*.exe
+
+# Данные запуска: библиотека, метаданные, конфигурация и БД
+/books/
+/covers/
+/left/
+/notes/
+/*.old/
+/turanga.conf
+/turanga.db
+/turanga.db-*
+/*.log
+/*.log.*
+/blacklist.txt
+
+# Резервные копии редакторов
+*.bak
