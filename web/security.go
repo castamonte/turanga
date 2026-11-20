@@ -1,0 +1,353 @@
+package web
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	sessionCookieName    = "turanga_session"
+	legacyAuthCookieName = "auth"
+	sessionTTL           = 7 * 24 * time.Hour
+
+	authMaxFailures     = 5
+	authFailureWindow   = 15 * time.Minute
+	authLockoutDuration = 5 * time.Minute
+
+	minPasswordLength = 4
+)
+
+// authFailure хранит состояние неудачных попыток входа для одного клиента.
+type authFailure struct {
+	count        int
+	windowStart  time.Time
+	blockedUntil time.Time
+}
+
+// isLocalRequest сообщает, пришёл ли запрос с loopback-адреса.
+// Первичная настройка пароля разрешена только локально.
+func isLocalRequest(r *http.Request) bool {
+	host := clientKey(r)
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// SecurityMiddleware добавляет базовые защитные заголовки, ограничивает
+// частоту запросов для дорогих/публичных операций и проверяет Origin/Referer
+// для изменяющих состояние запросов (CSRF).
+func (w *WebInterface) SecurityMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(wr http.ResponseWriter, r *http.Request) {
+		h := wr.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "same-origin")
+		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
+
+		if remaining, blocked := w.checkRateLimit(r); blocked {
+			wr.Header().Set("Retry-After", retryAfterHeader(remaining))
+			http.Error(wr, "Too Many Requests", http.StatusTooManyRequests)
+			return
+		}
+
+		if isUnsafeMethod(r.Method) && !isSameOriginRequest(r) {
+			http.Error(wr, "Forbidden", http.StatusForbidden)
+			return
+		}
+
+		next.ServeHTTP(wr, r)
+	})
+}
+
+func isUnsafeMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
+}
+
+// isSameOriginRequest проверяет, что POST/PUT/PATCH/DELETE пришли с того же
+// origin. Запросы без Origin/Referer/Sec-Fetch-Site (curl, читалки) разрешены:
+// CSRF возможен только из браузера, который эти заголовки отправляет.
+func isSameOriginRequest(r *http.Request) bool {
+	if site := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")); site != "" {
+		return site == "same-origin" || site == "none"
+	}
+
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		return originHostMatches(origin, r.Host)
+	}
+
+	if referer := strings.TrimSpace(r.Header.Get("Referer")); referer != "" {
+		return originHostMatches(referer, r.Host)
+	}
+
+	return true
+}
+
+func originHostMatches(rawURL, host string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return strings.EqualFold(u.Host, host)
+}
+
+func (w *WebInterface) createSession() (string, error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	token := hex.EncodeToString(buf)
+
+	now := time.Now()
+	w.sessionsMu.Lock()
+	defer w.sessionsMu.Unlock()
+
+	// Попутно удаляем истёкшие сессии.
+	for t, expiresAt := range w.sessions {
+		if now.After(expiresAt) {
+			delete(w.sessions, t)
+		}
+	}
+
+	w.sessions[token] = now.Add(sessionTTL)
+	return token, nil
+}
+
+func (w *WebInterface) isSessionValid(token string) bool {
+	if token == "" {
+		return false
+	}
+
+	now := time.Now()
+	w.sessionsMu.Lock()
+	defer w.sessionsMu.Unlock()
+
+	expiresAt, ok := w.sessions[token]
+	if !ok {
+		return false
+	}
+	if now.After(expiresAt) {
+		delete(w.sessions, token)
+		return false
+	}
+	return true
+}
+
+func (w *WebInterface) destroySession(token string) {
+	if token == "" {
+		return
+	}
+	w.sessionsMu.Lock()
+	delete(w.sessions, token)
+	w.sessionsMu.Unlock()
+}
+
+func (w *WebInterface) startSession(wr http.ResponseWriter, r *http.Request) {
+	token, err := w.createSession()
+	if err != nil {
+		http.Error(wr, "Не удалось создать сессию", http.StatusInternalServerError)
+		return
+	}
+	setSessionCookie(wr, token)
+	http.Redirect(wr, r, "/", http.StatusSeeOther)
+}
+
+func setSessionCookie(wr http.ResponseWriter, token string) {
+	http.SetCookie(wr, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    token,
+		Path:     "/",
+		MaxAge:   int(sessionTTL / time.Second),
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
+	// Удаляем cookie старого формата, где хранился хеш пароля.
+	http.SetCookie(wr, &http.Cookie{
+		Name:     legacyAuthCookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func clearSessionCookies(wr http.ResponseWriter) {
+	http.SetCookie(wr, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
+	http.SetCookie(wr, &http.Cookie{
+		Name:     legacyAuthCookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func clientKey(r *http.Request) string {
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && host != "" {
+		return host
+	}
+	if r.RemoteAddr != "" {
+		return r.RemoteAddr
+	}
+	return "unknown"
+}
+
+// authBlocked сообщает, заблокирован ли клиент, и на сколько ещё.
+func (w *WebInterface) authBlocked(r *http.Request) (time.Duration, bool) {
+	key := clientKey(r)
+	now := time.Now()
+
+	w.authMu.Lock()
+	defer w.authMu.Unlock()
+
+	failure := w.authFailures[key]
+	if failure == nil {
+		return 0, false
+	}
+	if !failure.blockedUntil.IsZero() {
+		if now.Before(failure.blockedUntil) {
+			return failure.blockedUntil.Sub(now), true
+		}
+		delete(w.authFailures, key)
+	}
+	return 0, false
+}
+
+func (w *WebInterface) recordAuthFailure(r *http.Request) {
+	key := clientKey(r)
+	now := time.Now()
+
+	w.authMu.Lock()
+	defer w.authMu.Unlock()
+
+	failure := w.authFailures[key]
+	if failure == nil || now.Sub(failure.windowStart) > authFailureWindow {
+		failure = &authFailure{windowStart: now}
+		w.authFailures[key] = failure
+	}
+
+	failure.count++
+	if failure.count >= authMaxFailures {
+		failure.blockedUntil = now.Add(authLockoutDuration)
+		failure.count = 0
+		failure.windowStart = now
+	}
+}
+
+func (w *WebInterface) clearAuthFailures(r *http.Request) {
+	key := clientKey(r)
+	w.authMu.Lock()
+	delete(w.authFailures, key)
+	w.authMu.Unlock()
+}
+
+func authLockoutMessage(d time.Duration) string {
+	seconds := int(d / time.Second)
+	if seconds < 60 {
+		return fmt.Sprintf("Слишком много неудачных попыток. Повторите через %d сек.", seconds+1)
+	}
+	minutes := (seconds + 59) / 60
+	return fmt.Sprintf("Слишком много неудачных попыток. Повторите через %d мин.", minutes)
+}
+
+func retryAfterHeader(d time.Duration) string {
+	seconds := int(d / time.Second)
+	if seconds < 0 {
+		seconds = 0
+	}
+	return strconv.Itoa(seconds)
+}
+
+// rateBucket хранит состояние ограничения частоты запросов для клиента и операции.
+type rateBucket struct {
+	count        int
+	windowStart  time.Time
+	blockedUntil time.Time
+}
+
+// allowRequestRate проверяет лимит запросов в скользящем окне для заданной
+// категории. При превышении лимита клиент временно блокируется.
+// Возвращает время до снятия ограничения и признак блокировки.
+func (w *WebInterface) allowRequestRate(r *http.Request, bucket string, limit int, window, block time.Duration) (time.Duration, bool) {
+	key := bucket + "|" + clientKey(r)
+	now := time.Now()
+
+	w.rateMu.Lock()
+	defer w.rateMu.Unlock()
+
+	state := w.rateBuckets[key]
+	if state == nil {
+		state = &rateBucket{windowStart: now}
+		w.rateBuckets[key] = state
+	}
+
+	if !state.blockedUntil.IsZero() {
+		if now.Before(state.blockedUntil) {
+			return state.blockedUntil.Sub(now), true
+		}
+		state.blockedUntil = time.Time{}
+		state.count = 0
+		state.windowStart = now
+	}
+
+	if now.Sub(state.windowStart) > window {
+		state.count = 0
+		state.windowStart = now
+	}
+
+	state.count++
+	if state.count > limit {
+		state.blockedUntil = now.Add(block)
+		state.count = 0
+		state.windowStart = now
+		log.Printf("Rate limit: блокировка %s на %v (%s)", clientKey(r), block, bucket)
+		return block, true
+	}
+
+	return 0, false
+}
+
+// checkRateLimit применяет rate-limiting к дорогим и публичным операциям:
+// поиску, скачиванию и другим ресурсоёмким запросам.
+// Возвращает время до снятия ограничения и признак блокировки.
+func (w *WebInterface) checkRateLimit(r *http.Request) (time.Duration, bool) {
+	path := r.URL.Path
+
+	switch {
+	case path == "/request/download-from-i2p":
+		return w.allowRequestRate(r, "i2p_download", 10, 10*time.Minute, 10*time.Minute)
+	case path == "/request" && r.Method == http.MethodPost, strings.HasPrefix(path, "/request/book/"):
+		return w.allowRequestRate(r, "nostr_request", 20, 10*time.Minute, 5*time.Minute)
+	case strings.HasPrefix(path, "/request/check-updates"), path == "/request/response-count":
+		return w.allowRequestRate(r, "poll", 120, time.Minute, time.Minute)
+	case strings.HasPrefix(path, "/download/"), strings.HasPrefix(path, "/opds-download/"):
+		return w.allowRequestRate(r, "download", 60, 5*time.Minute, 2*time.Minute)
+	case strings.HasPrefix(path, "/opds-search/"), r.URL.Query().Get("q") != "":
+		return w.allowRequestRate(r, "search", 60, time.Minute, time.Minute)
+	default:
+		return 0, false
+	}
+}

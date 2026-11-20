@@ -1,0 +1,46 @@
+[Unit]
+Description=Turanga — OPDS library for a home book collection
+Documentation=file:/opt/turanga/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=turanga
+Group=turanga
+WorkingDirectory=/opt/turanga
+ExecStart=/opt/turanga/turanga
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=20
+
+# Filesystem hardening. Приложение пишет только в свой каталог; если
+# books_dir указывает абсолютным путём наружу, добавьте его в ReadWritePaths.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/turanga
+UMask=0077
+
+# Kernel, namespace and privilege hardening. Порту 8698 capabilities не нужны.
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RemoveIPC=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+# Много одновременных скачиваний книг.
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
