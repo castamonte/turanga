@@ -540,10 +540,35 @@ function pollRevisionStatus() {
     }, 1000);
 }
 
+// В карточках каталога название обрезается до двух строк. Подсказка с полным
+// названием нужна только когда текст действительно не поместился. Делегированный
+// обработчик работает и для карточек, подгруженных кнопкой «Ещё».
+function initBookTitleTooltips() {
+    const grid = document.getElementById('catalog-books-grid');
+    if (!grid) return;
+
+    grid.addEventListener('mouseover', function(e) {
+        const title = e.target.closest && e.target.closest('.book-card-title');
+        if (!title || !grid.contains(title)) return;
+
+        if (!title.dataset.fullTitle) {
+            title.dataset.fullTitle = title.getAttribute('title') || title.textContent.trim();
+        }
+        const clipped = title.scrollHeight > title.clientHeight + 1 ||
+                        title.scrollWidth > title.clientWidth + 1;
+        if (clipped) {
+            title.setAttribute('title', title.dataset.fullTitle);
+        } else {
+            title.removeAttribute('title');
+        }
+    });
+}
+
 // Инициализация при загрузке DOM
 document.addEventListener('DOMContentLoaded', function() {
     // Инициализация при загрузке DOM
     initAuthModal();
     initQuickUploadModal();
     initRevisionModal();
+    initBookTitleTooltips();
 });

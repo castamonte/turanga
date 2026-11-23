@@ -164,6 +164,9 @@ func TestTemplateRenderingMore(t *testing.T) {
 		if !strings.Contains(body, "/book/0123456789abcdef") || !strings.Contains(body, "Книга") {
 			t.Fatalf("catalog_items output missing expected content: %s", body)
 		}
+		if !strings.Contains(body, `class="book-card-title" title="Книга"`) {
+			t.Fatalf("catalog_items title tooltip missing: %s", body)
+		}
 	})
 }
 
