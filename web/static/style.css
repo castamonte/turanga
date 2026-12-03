@@ -407,10 +407,17 @@ body {
     flex-direction: column;
     align-items: center;
     min-width: 200px;
+    max-width: 300px;
+    width: 100%;
+    box-sizing: border-box;
 }
 
 @media (min-width: 768px) {
-    .book-cover-section { border-right: 1px solid #eee; }
+    .book-cover-section {
+        border-right: 1px solid #eee;
+        flex: 0 0 300px;
+        max-width: 300px;
+    }
 }
 
 .book-cover {
@@ -442,6 +449,7 @@ body {
 .book-cover-container {
     position: relative;
     width: fit-content;
+    max-width: 100%;
     margin-bottom: 20px;
 }
 
