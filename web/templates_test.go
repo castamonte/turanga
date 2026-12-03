@@ -271,6 +271,9 @@ func TestTemplateRenderingCatalogAndLists(t *testing.T) {
 		if !strings.Contains(body, "Иван Петров") || !strings.Contains(body, "/book/0123456789abcdef") {
 			t.Fatalf("author output missing expected content: %s", body)
 		}
+		if !strings.Contains(body, `class="book-card-title" title="Тестовая книга"`) {
+			t.Fatalf("author title tooltip missing: %s", body)
+		}
 	})
 
 	t.Run("series", func(t *testing.T) {
@@ -283,6 +286,9 @@ func TestTemplateRenderingCatalogAndLists(t *testing.T) {
 		if !strings.Contains(body, "Серия") || !strings.Contains(body, "/book/0123456789abcdef") {
 			t.Fatalf("series output missing expected content: %s", body)
 		}
+		if !strings.Contains(body, `class="book-card-title" title="Тестовая книга"`) {
+			t.Fatalf("series title tooltip missing: %s", body)
+		}
 	})
 
 	t.Run("tag", func(t *testing.T) {
@@ -294,6 +300,9 @@ func TestTemplateRenderingCatalogAndLists(t *testing.T) {
 		body := renderTemplateForTest(t, tmpl, "tag", data)
 		if !strings.Contains(body, "фантастика") || !strings.Contains(body, "/book/0123456789abcdef") {
 			t.Fatalf("tag output missing expected content: %s", body)
+		}
+		if !strings.Contains(body, `class="book-card-title" title="Тестовая книга"`) {
+			t.Fatalf("tag title tooltip missing: %s", body)
 		}
 	})
 }

@@ -49,7 +49,7 @@
                     {{end}}
                 </div>
                 <div class="book-card-info">
-                    <div class="book-card-title">{{.Title}}</div>
+                    <div class="book-card-title" title="{{.Title}}">{{.Title}}</div>
                     {{if ne .SeriesNumber ""}}
                     <div class="book-card-series">#{{.SeriesNumber}}</div>
                     {{end}}
@@ -90,6 +90,7 @@
 </div>
 {{end}}
 
+<script src="/static/scripts.js"></script>
 <script src="/static/author-scripts.js"></script>
 <script src="/static/pagination.js"></script>
 </body>

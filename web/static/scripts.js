@@ -540,16 +540,13 @@ function pollRevisionStatus() {
     }, 1000);
 }
 
-// В карточках каталога название обрезается до двух строк. Подсказка с полным
-// названием нужна только когда текст действительно не поместился. Делегированный
-// обработчик работает и для карточек, подгруженных кнопкой «Ещё».
+// В карточках каталога/автора/серии/тега название обрезается до двух строк.
+// Подсказка с полным названием нужна только когда текст действительно не поместился.
+// Делегированный обработчик работает и для карточек, подгруженных кнопкой «Ещё».
 function initBookTitleTooltips() {
-    const grid = document.getElementById('catalog-books-grid');
-    if (!grid) return;
-
-    grid.addEventListener('mouseover', function(e) {
+    document.addEventListener('mouseover', function(e) {
         const title = e.target.closest && e.target.closest('.book-card-title');
-        if (!title || !grid.contains(title)) return;
+        if (!title) return;
 
         if (!title.dataset.fullTitle) {
             title.dataset.fullTitle = title.getAttribute('title') || title.textContent.trim();
