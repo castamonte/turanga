@@ -614,6 +614,8 @@ func (w *WebInterface) DownloadBookByHashHandler(wr http.ResponseWriter, r *http
 		wr.Header().Set("Content-Length", strconv.FormatInt(fileSize.Int64, 10))
 	}
 
+	log.Printf("Download: book %d hash=%s type=%s name=%q size=%d remote=%s", bookID, path, fileType.String, originalFilename, fileInfo.Size(), r.RemoteAddr)
+
 	// Отправим файл
 	http.ServeFile(wr, r, filePath)
 }
