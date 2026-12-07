@@ -326,12 +326,13 @@ func OPDSDownloadBookHandler(db *sql.DB, rootPath string) http.HandlerFunc {
 		}
 
 		// Получаем информацию о книге из БД
+		var title sql.NullString
 		var fileURL, fileType, fileHash sql.NullString
 		var fileSize sql.NullInt64
 		err = db.QueryRow(`
-            SELECT file_url, file_type, file_hash, file_size
+            SELECT title, file_url, file_type, file_hash, file_size
             FROM books
-            WHERE id = ?`, id).Scan(&fileURL, &fileType, &fileHash, &fileSize)
+            WHERE id = ?`, id).Scan(&title, &fileURL, &fileType, &fileHash, &fileSize)
 
 		if err != nil {
 			if err == sql.ErrNoRows {
@@ -406,7 +407,7 @@ func OPDSDownloadBookHandler(db *sql.DB, rootPath string) http.HandlerFunc {
 		// Добавляем заголовки для кэширования
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 
-		log.Printf("OPDS download: book %d hash=%s type=%s name=%q size=%d remote=%s", id, fileHash.String, fileType.String, originalFilename, fileInfo.Size(), r.RemoteAddr)
+		log.Printf("OPDS download: %q file=%q hash=%s size=%d remote=%s", title.String, originalFilename, fileHash.String, fileInfo.Size(), r.RemoteAddr)
 
 		// Отправляем файл
 		http.ServeFile(w, r, filePath)

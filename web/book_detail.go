@@ -525,15 +525,16 @@ func (w *WebInterface) DownloadBookByHashHandler(wr http.ResponseWriter, r *http
 
 	// Найдем книгу по file_hash в базе данных
 	var bookID int
+	var title sql.NullString
 	var fileURL, fileType, dbFileHash sql.NullString
 	var fileSize sql.NullInt64
 
 	query := `
-		SELECT id, file_url, file_type, file_size, file_hash
+		SELECT id, title, file_url, file_type, file_size, file_hash
 		FROM books
 		WHERE file_hash = ?
 	`
-	err := w.db.QueryRow(query, path).Scan(&bookID, &fileURL, &fileType, &fileSize, &dbFileHash) // Используем path как file_hash
+	err := w.db.QueryRow(query, path).Scan(&bookID, &title, &fileURL, &fileType, &fileSize, &dbFileHash) // Используем path как file_hash
 	if err != nil {
 		if err == sql.ErrNoRows {
 			http.Error(wr, "Book not found", http.StatusNotFound)
@@ -614,7 +615,7 @@ func (w *WebInterface) DownloadBookByHashHandler(wr http.ResponseWriter, r *http
 		wr.Header().Set("Content-Length", strconv.FormatInt(fileSize.Int64, 10))
 	}
 
-	log.Printf("Download: book %d hash=%s type=%s name=%q size=%d remote=%s", bookID, path, fileType.String, originalFilename, fileInfo.Size(), r.RemoteAddr)
+	log.Printf("Download: %q file=%q hash=%s size=%d remote=%s", title.String, originalFilename, path, fileInfo.Size(), r.RemoteAddr)
 
 	// Отправим файл
 	http.ServeFile(wr, r, filePath)
