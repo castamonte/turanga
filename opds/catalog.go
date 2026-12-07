@@ -407,7 +407,7 @@ func OPDSDownloadBookHandler(db *sql.DB, rootPath string) http.HandlerFunc {
 		// Добавляем заголовки для кэширования
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 
-		log.Printf("OPDS download: %q file=%q hash=%s size=%d remote=%s", title.String, originalFilename, fileHash.String, fileInfo.Size(), r.RemoteAddr)
+		log.Printf("OPDS download: %q file=%q hash=%s size=%d remote=%s", title.String, originalFilename, fileHash.String, fileInfo.Size(), web.ClientIP(r))
 
 		// Отправляем файл
 		http.ServeFile(w, r, filePath)

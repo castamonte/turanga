@@ -211,14 +211,44 @@ func clearSessionCookies(wr http.ResponseWriter) {
 	})
 }
 
-func clientKey(r *http.Request) string {
+// ClientIP возвращает IP клиента. Для запросов от loopback-прокси (например,
+// nginx на той же машине) берётся X-Real-IP / X-Forwarded-For, чтобы в логах и
+// rate-limit не оставался 127.0.0.1. Для I2P-туннеля (тоже loopback) заголовки
+// не используются: реального IP клиента в I2P нет.
+func ClientIP(r *http.Request) string {
+	remoteHost := r.RemoteAddr
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && host != "" {
-		return host
+		remoteHost = host
 	}
-	if r.RemoteAddr != "" {
-		return r.RemoteAddr
+	if remoteHost == "" {
+		return "unknown"
 	}
-	return "unknown"
+
+	if !isLoopbackHost(remoteHost) || isI2PRequest(r) {
+		return remoteHost
+	}
+
+	if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
+		return realIP
+	}
+	if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
+		if i := strings.IndexByte(fwd, ','); i >= 0 {
+			fwd = fwd[:i]
+		}
+		if fwd = strings.TrimSpace(fwd); fwd != "" {
+			return fwd
+		}
+	}
+	return remoteHost
+}
+
+func isLoopbackHost(host string) bool {
+	ip := net.ParseIP(strings.TrimSpace(host))
+	return ip != nil && ip.IsLoopback()
+}
+
+func clientKey(r *http.Request) string {
+	return ClientIP(r)
 }
 
 // authBlocked сообщает, заблокирован ли клиент, и на сколько ещё.
