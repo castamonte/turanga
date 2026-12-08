@@ -709,8 +709,10 @@ func (sm *SubscriptionManager) CleanupOldEvents() {
 			log.Printf("Очистка устаревших Nostr-событий завершилась с ошибкой: %v", runErr)
 			return
 		}
-		log.Printf("Очистка устаревших Nostr-событий завершена: входящие чужие запросы (>25ч)=%d, старые собственные запросы (>30д)=%d, связей запрос-книга=%d, полученные ответы=%d, книги ответов=%d",
-			deletedIncoming, deletedOldOwn, deletedRequestBooks, deletedReceivedResp, deletedResponseBooks)
+		if cfg != nil && cfg.Debug {
+			log.Printf("[DEBUG] Очистка устаревших Nostr-событий завершена: входящие чужие запросы (>25ч)=%d, старые собственные запросы (>30д)=%d, связей запрос-книга=%d, полученные ответы=%d, книги ответов=%d",
+				deletedIncoming, deletedOldOwn, deletedRequestBooks, deletedReceivedResp, deletedResponseBooks)
+		}
 	}()
 
 	tx, err := sm.db.Begin()
