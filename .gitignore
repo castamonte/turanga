@@ -1,12 +1,15 @@
 # Артефакты сборки
+/bundle/
 /fry
 /turanga
 /migrate
 /nibbler
 /smelloscope
 *.exe
+*bundle*
 
 # Данные запуска: библиотека, метаданные, конфигурация и БД
+TODO*
 /books/
 /covers/
 /left/
