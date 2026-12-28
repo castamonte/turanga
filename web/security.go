@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"turanga/nostr"
 )
 
 const (
@@ -19,18 +21,16 @@ const (
 	legacyAuthCookieName = "auth"
 	sessionTTL           = 7 * 24 * time.Hour
 
-	authMaxFailures     = 5
-	authFailureWindow   = 15 * time.Minute
-	authLockoutDuration = 5 * time.Minute
+	authMaxFailures   = 5
+	authFailureWindow = 15 * time.Minute
 
 	minPasswordLength = 4
 )
 
 // authFailure хранит состояние неудачных попыток входа для одного клиента.
 type authFailure struct {
-	count        int
-	windowStart  time.Time
-	blockedUntil time.Time
+	count       int
+	windowStart time.Time
 }
 
 type i2pRequestKey struct{}
@@ -59,6 +59,12 @@ func (w *WebInterface) SecurityMiddleware(next http.Handler) http.Handler {
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "same-origin")
 		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
+
+		if addr, blocked := w.blockedClientAddress(r); blocked {
+			log.Printf("Auth blacklist: отказ в доступе для %s (%s %s)", addr, r.Method, r.URL.Path)
+			http.Error(wr, "Forbidden", http.StatusForbidden)
+			return
+		}
 
 		if remaining, blocked := w.checkRateLimit(r); blocked {
 			wr.Header().Set("Retry-After", retryAfterHeader(remaining))
@@ -211,6 +217,102 @@ func clearSessionCookies(wr http.ResponseWriter) {
 	})
 }
 
+func remoteHost(addr string) string {
+	host := strings.TrimSpace(addr)
+	if h, _, err := net.SplitHostPort(addr); err == nil && h != "" {
+		host = h
+	}
+	return strings.TrimSpace(host)
+}
+
+func (w *WebInterface) authClientIdentity(r *http.Request) (key, label string) {
+	if isI2PRequest(r) {
+		dest := strings.TrimSpace(r.Header.Get("X-I2P-Dest"))
+		if dest == "" {
+			// SAMConn.RemoteAddr() отдаёт I2P destination; http.Server пишет его в RemoteAddr.
+			dest = remoteHost(r.RemoteAddr)
+		}
+		dest = strings.ToLower(strings.TrimSpace(dest))
+		if dest == "" {
+			dest = "unknown"
+		}
+		return "i2p:" + dest, "i2p:" + dest
+	}
+	ip := ClientIP(r)
+	return "ip:" + ip, "ip:" + ip
+}
+
+func (w *WebInterface) blacklistForAuth() (*nostr.Blacklist, string) {
+	if w == nil {
+		return nil, ""
+	}
+	if w.NostrClient != nil {
+		if bl := w.NostrClient.GetBlacklist(); bl != nil {
+			return bl, w.NostrClient.GetBlacklistFile()
+		}
+	}
+	// Fallback: Nostr client unavailable, but blacklist file is still configured.
+	if w.config != nil && strings.TrimSpace(w.config.BlacklistFile) != "" {
+		bl := nostr.NewBlacklist()
+		if err := bl.LoadFromFile(w.config.BlacklistFile); err != nil {
+			log.Printf("Auth blacklist: не удалось загрузить %s: %v", w.config.BlacklistFile, err)
+			return nil, ""
+		}
+		return bl, w.config.BlacklistFile
+	}
+	return nil, ""
+}
+
+func (w *WebInterface) blockedClientAddress(r *http.Request) (string, bool) {
+	bl, _ := w.blacklistForAuth()
+	if bl == nil {
+		return "", false
+	}
+	if isI2PRequest(r) {
+		dest := strings.TrimSpace(r.Header.Get("X-I2P-Dest"))
+		if dest == "" {
+			dest = remoteHost(r.RemoteAddr)
+		}
+		if dest != "" && bl.IsAddressBlocked(dest) {
+			return "i2p:" + strings.ToLower(strings.TrimSpace(dest)), true
+		}
+		return "", false
+	}
+	ip := ClientIP(r)
+	if ip != "" && bl.IsAddressBlocked(ip) {
+		return ip, true
+	}
+	return "", false
+}
+
+func (w *WebInterface) blacklistAuthClient(r *http.Request) (string, error) {
+	bl, file := w.blacklistForAuth()
+	if bl == nil || strings.TrimSpace(file) == "" {
+		return "", fmt.Errorf("blacklist unavailable")
+	}
+	var value string
+	if isI2PRequest(r) {
+		value = strings.TrimSpace(r.Header.Get("X-I2P-Dest"))
+		if value == "" {
+			value = remoteHost(r.RemoteAddr)
+		}
+		value = strings.ToLower(strings.TrimSpace(value))
+	} else {
+		value = ClientIP(r)
+	}
+	if !bl.AddAddress(value) {
+		return "", fmt.Errorf("invalid address %q", value)
+	}
+	if err := bl.SaveToFile(file); err != nil {
+		return "", err
+	}
+	// Keep Nostr client's in-memory blacklist in sync when fallback was used.
+	if w.NostrClient != nil && w.NostrClient.GetBlacklist() != nil && w.NostrClient.GetBlacklist() != bl {
+		w.NostrClient.GetBlacklist().AddAddress(value)
+	}
+	return value, nil
+}
+
 // ClientIP возвращает IP клиента. Для запросов от loopback-прокси (например,
 // nginx на той же машине) берётся X-Real-IP / X-Forwarded-For, чтобы в логах и
 // rate-limit не оставался 127.0.0.1. Для I2P-туннеля (тоже loopback) заголовки
@@ -251,62 +353,41 @@ func clientKey(r *http.Request) string {
 	return ClientIP(r)
 }
 
-// authBlocked сообщает, заблокирован ли клиент, и на сколько ещё.
-func (w *WebInterface) authBlocked(r *http.Request) (time.Duration, bool) {
-	key := clientKey(r)
+func (w *WebInterface) recordAuthFailure(r *http.Request) (count int, blacklisted bool, blacklistValue string, blacklistErr error) {
+	key, label := w.authClientIdentity(r)
 	now := time.Now()
 
 	w.authMu.Lock()
-	defer w.authMu.Unlock()
-
-	failure := w.authFailures[key]
-	if failure == nil {
-		return 0, false
-	}
-	if !failure.blockedUntil.IsZero() {
-		if now.Before(failure.blockedUntil) {
-			return failure.blockedUntil.Sub(now), true
-		}
-		delete(w.authFailures, key)
-	}
-	return 0, false
-}
-
-func (w *WebInterface) recordAuthFailure(r *http.Request) {
-	key := clientKey(r)
-	now := time.Now()
-
-	w.authMu.Lock()
-	defer w.authMu.Unlock()
-
 	failure := w.authFailures[key]
 	if failure == nil || now.Sub(failure.windowStart) > authFailureWindow {
 		failure = &authFailure{windowStart: now}
 		w.authFailures[key] = failure
 	}
-
 	failure.count++
-	if failure.count >= authMaxFailures {
-		failure.blockedUntil = now.Add(authLockoutDuration)
-		failure.count = 0
-		failure.windowStart = now
+	count = failure.count
+	shouldBlacklist := failure.count >= authMaxFailures
+	w.authMu.Unlock()
+
+	if shouldBlacklist {
+		blacklistValue, blacklistErr = w.blacklistAuthClient(r)
+		if blacklistErr == nil {
+			w.authMu.Lock()
+			delete(w.authFailures, key)
+			w.authMu.Unlock()
+			log.Printf("Auth: %s занесён в blacklist после %d неудачных попыток входа за %v (%s)", label, count, authFailureWindow, blacklistValue)
+			blacklisted = true
+		} else {
+			log.Printf("Auth: не удалось занести %s в blacklist после %d неудачных попыток: %v", label, count, blacklistErr)
+		}
 	}
+	return
 }
 
 func (w *WebInterface) clearAuthFailures(r *http.Request) {
-	key := clientKey(r)
+	key, _ := w.authClientIdentity(r)
 	w.authMu.Lock()
 	delete(w.authFailures, key)
 	w.authMu.Unlock()
-}
-
-func authLockoutMessage(d time.Duration) string {
-	seconds := int(d / time.Second)
-	if seconds < 60 {
-		return fmt.Sprintf("Слишком много неудачных попыток. Повторите через %d сек.", seconds+1)
-	}
-	minutes := (seconds + 59) / 60
-	return fmt.Sprintf("Слишком много неудачных попыток. Повторите через %d мин.", minutes)
 }
 
 func retryAfterHeader(d time.Duration) string {

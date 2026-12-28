@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/hex"
 	"log"
+	"net"
 	"os"
 	"strings"
 	"sync"
@@ -13,10 +14,11 @@ import (
 	"github.com/nbd-wtf/go-nostr/nip19"
 )
 
-// Blacklist хранит список заблокированных публичных ключей и хешей файлов
+// Blacklist хранит список заблокированных публичных ключей, хешей файлов и адресов клиентов.
 type Blacklist struct {
 	pubkeys    map[string]bool
 	fileHashes map[string]bool
+	addresses  map[string]bool
 	mutex      sync.RWMutex
 }
 
@@ -25,6 +27,7 @@ func NewBlacklist() *Blacklist {
 	return &Blacklist{
 		pubkeys:    make(map[string]bool),
 		fileHashes: make(map[string]bool),
+		addresses:  make(map[string]bool),
 		mutex:      sync.RWMutex{},
 	}
 }
@@ -38,6 +41,7 @@ func (bl *Blacklist) LoadFromFile(filename string) error {
 	// Очищаем существующие списки
 	bl.pubkeys = make(map[string]bool)
 	bl.fileHashes = make(map[string]bool)
+	bl.addresses = make(map[string]bool)
 
 	file, err := os.Open(filename)
 	if err != nil {
@@ -74,6 +78,11 @@ func (bl *Blacklist) LoadFromFile(filename string) error {
 			if cfg != nil && cfg.Debug {
 				log.Printf("[DEBUG] pubkey %s в чёрный список", line)
 			}
+		} else if addr, ok := normalizeAddress(line); ok {
+			bl.addresses[addr] = true
+			if cfg != nil && cfg.Debug {
+				log.Printf("[DEBUG] address %s в чёрный список", addr)
+			}
 		} else {
 			log.Printf("WARNING: неизвестный формат в строке %d чёрного списка: %s", lineNumber, line)
 		}
@@ -83,8 +92,70 @@ func (bl *Blacklist) LoadFromFile(filename string) error {
 		return err
 	}
 
-	log.Printf("Чёрный список загружен: %d pubkeys, %d file hashes", len(bl.pubkeys), len(bl.fileHashes))
+	log.Printf("Чёрный список загружен: %d pubkeys, %d file hashes, %d addresses", len(bl.pubkeys), len(bl.fileHashes), len(bl.addresses))
 	return nil
+}
+
+// normalizeAddress нормализует IP-адрес клиента или I2P-адрес назначения.
+// Возвращает каноническое значение и признак валидности.
+func normalizeAddress(value string) (string, bool) {
+	value = strings.TrimSpace(strings.ToLower(value))
+	if value == "" {
+		return "", false
+	}
+	if host, _, err := net.SplitHostPort(value); err == nil && host != "" {
+		value = host
+	}
+	value = strings.TrimPrefix(strings.TrimSuffix(value, "]"), "[")
+	if ip := net.ParseIP(value); ip != nil {
+		return ip.String(), true
+	}
+	if isI2PBlacklistAddress(value) {
+		return value, true
+	}
+	return "", false
+}
+
+func isI2PBlacklistAddress(value string) bool {
+	if strings.HasSuffix(value, ".i2p") {
+		if strings.HasSuffix(value, ".b32.i2p") {
+			name := strings.TrimSuffix(value, ".b32.i2p")
+			if len(name) != 52 {
+				return false
+			}
+			for i := 0; i < len(name); i++ {
+				c := name[i]
+				if (c < 'a' || c > 'z') && (c < '2' || c > '7') {
+					return false
+				}
+			}
+			return true
+		}
+		name := strings.TrimSuffix(value, ".i2p")
+		if name == "" || len(name) > 63 {
+			return false
+		}
+		for i := 0; i < len(name); i++ {
+			c := name[i]
+			if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' {
+				continue
+			}
+			return false
+		}
+		return name[0] != '-' && name[len(name)-1] != '-'
+	}
+	// Полный I2P destination (base64/base64url, SAM/i2pkeys формат) — длинная строка.
+	if len(value) < 516 || len(value) > 4096 {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '~' || c == '+' || c == '/' || c == '=' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // normalizeFileHash нормализует и проверяет file_hash (xxhash64, 16 hex-символов).
@@ -167,6 +238,30 @@ func (bl *Blacklist) IsFileHashBlocked(fileHash string) bool {
 	return bl.fileHashes[normalized]
 }
 
+// IsAddressBlocked проверяет, заблокирован ли IP/I2P-адрес клиента.
+func (bl *Blacklist) IsAddressBlocked(addr string) bool {
+	normalized, ok := normalizeAddress(addr)
+	if !ok {
+		return false
+	}
+	bl.mutex.RLock()
+	defer bl.mutex.RUnlock()
+	return bl.addresses[normalized]
+}
+
+// AddAddress добавляет IP/I2P-адрес клиента в чёрный список.
+// Возвращает true, если адрес валиден и сохранён (или уже был в списке).
+func (bl *Blacklist) AddAddress(addr string) bool {
+	normalized, ok := normalizeAddress(addr)
+	if !ok {
+		return false
+	}
+	bl.mutex.Lock()
+	defer bl.mutex.Unlock()
+	bl.addresses[normalized] = true
+	return true
+}
+
 // AddPubkey добавляет публичный ключ в чёрный список.
 // Возвращает true, если ключ валиден и сохранён (или уже был в списке).
 func (bl *Blacklist) AddPubkey(pubkey string) bool {
@@ -223,6 +318,13 @@ func (bl *Blacklist) SaveToFile(filename string) error {
 		}
 	}
 
+	// Записываем адреса клиентов (IP/I2P).
+	for addr := range bl.addresses {
+		if _, err := writer.WriteString(addr + "\n"); err != nil {
+			return err
+		}
+	}
+
 	return nil
 }
 
@@ -236,4 +338,9 @@ func (bl *Blacklist) GetAllBlockedFileHashes() []string {
 		hashes = append(hashes, hash)
 	}
 	return hashes
+}
+
+// NewTestClientWithBlacklist создаёт минимальный клиент с заданным blacklist (для тестов).
+func NewTestClientWithBlacklist(bl *Blacklist, cfg *config.Config) *Client {
+	return &Client{blacklist: bl, cfg: cfg}
 }

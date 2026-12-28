@@ -1,12 +1,16 @@
 package web
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"turanga/config"
+	"turanga/nostr"
 )
 
 func newTestWebInterface() *WebInterface {
@@ -128,27 +132,56 @@ func TestMarkI2PRequest(t *testing.T) {
 	}
 }
 
-func TestAuthRateLimit(t *testing.T) {
-	w := newTestWebInterface()
+func TestAuthRateLimitBlacklist(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.BlacklistFile = filepath.Join(dir, "blacklist.txt")
+	config.SetGlobalConfig(cfg)
+	bl := nostr.NewBlacklist()
+	if err := bl.SaveToFile(cfg.BlacklistFile); err != nil {
+		t.Fatalf("SaveToFile: %v", err)
+	}
+	w := &WebInterface{
+		config:       cfg,
+		NostrClient:  &nostr.Client{},
+		sessions:     make(map[string]time.Time),
+		authFailures: make(map[string]*authFailure),
+		rateBuckets:  make(map[string]*rateBucket),
+	}
+	// inject blacklist via exported setter? no. use NewClient is heavy; instead set through reflection-free way:
+	// Nostr client exposes GetBlacklist() from its field; create minimal client via helper.
+	w.NostrClient = nostr.NewTestClientWithBlacklist(bl, cfg)
+
 	req := httptest.NewRequest(http.MethodPost, "/auth", nil)
 	req.RemoteAddr = "203.0.113.5:1234"
 
-	for i := 0; i < authMaxFailures; i++ {
-		w.recordAuthFailure(req)
+	for i := 0; i < authMaxFailures-1; i++ {
+		count, blacklisted, _, err := w.recordAuthFailure(req)
+		if err != nil {
+			t.Fatalf("recordAuthFailure: %v", err)
+		}
+		if blacklisted {
+			t.Fatalf("must not be blacklisted at attempt %d", count)
+		}
 	}
-	if _, blocked := w.authBlocked(req); !blocked {
-		t.Fatal("client must be blocked after too many failed attempts")
+	count, blacklisted, value, err := w.recordAuthFailure(req)
+	if err != nil {
+		t.Fatalf("recordAuthFailure: %v", err)
+	}
+	if !blacklisted || count != authMaxFailures || value != "203.0.113.5" {
+		t.Fatalf("expected blacklist on %dth failure, got blacklisted=%v count=%d value=%q", authMaxFailures, blacklisted, count, value)
+	}
+	if !bl.IsAddressBlocked("203.0.113.5") {
+		t.Fatal("IP must be in blacklist")
+	}
+	if blocked, _ := w.blockedClientAddress(req); blocked == "" {
+		t.Fatal("blockedClientAddress must report blocked IP")
 	}
 
 	other := httptest.NewRequest(http.MethodPost, "/auth", nil)
 	other.RemoteAddr = "203.0.113.6:1234"
-	if _, blocked := w.authBlocked(other); blocked {
+	if blocked, _ := w.blockedClientAddress(other); blocked != "" {
 		t.Fatal("another client must not be blocked")
-	}
-
-	w.clearAuthFailures(req)
-	if _, blocked := w.authBlocked(req); blocked {
-		t.Fatal("client must be unblocked after clearing failures")
 	}
 }
 
@@ -159,5 +192,54 @@ func TestPasswordHashFormat(t *testing.T) {
 	}
 	if hash != HashPassword("secret") {
 		t.Fatal("HashPassword() must be deterministic")
+	}
+}
+
+func TestI2PBlacklistedDestinationForbidden(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.BlacklistFile = filepath.Join(dir, "blacklist.txt")
+	config.SetGlobalConfig(cfg)
+	bl := nostr.NewBlacklist()
+	if err := bl.SaveToFile(cfg.BlacklistFile); err != nil {
+		t.Fatalf("SaveToFile: %v", err)
+	}
+	w := &WebInterface{
+		config:       cfg,
+		NostrClient:  nostr.NewTestClientWithBlacklist(bl, cfg),
+		sessions:     make(map[string]time.Time),
+		authFailures: make(map[string]*authFailure),
+		rateBuckets:  make(map[string]*rateBucket),
+	}
+
+	dest := strings.Repeat("a", 516)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = dest + ":12345"
+	req = req.WithContext(context.WithValue(req.Context(), i2pRequestKey{}, true))
+
+	rec := httptest.NewRecorder()
+	reached := false
+	w.SecurityMiddleware(http.HandlerFunc(func(wr http.ResponseWriter, r *http.Request) {
+		reached = true
+		wr.WriteHeader(http.StatusOK)
+	})).ServeHTTP(rec, req) // not blocked yet
+	if !reached || rec.Code != http.StatusOK {
+		t.Fatalf("request should pass before blacklist: reached=%v code=%d", reached, rec.Code)
+	}
+
+	for i := 0; i < authMaxFailures-1; i++ {
+		w.recordAuthFailure(req)
+	}
+	count, blacklisted, value, err := w.recordAuthFailure(req)
+	if err != nil || !blacklisted || count != authMaxFailures || value != dest {
+		t.Fatalf("recordAuthFailure = count=%d blacklisted=%v value=%q err=%v", count, blacklisted, value, err)
+	}
+
+	rec2 := httptest.NewRecorder()
+	w.SecurityMiddleware(http.HandlerFunc(func(wr http.ResponseWriter, r *http.Request) {
+		t.Fatal("blacklisted i2p destination must not reach handler")
+	})).ServeHTTP(rec2, req)
+	if rec2.Code != http.StatusForbidden {
+		t.Fatalf("status=%d want 403", rec2.Code)
 	}
 }

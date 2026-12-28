@@ -84,11 +84,7 @@ func (w *WebInterface) checkPassword(wr http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if remaining, blocked := w.authBlocked(r); blocked {
-		wr.Header().Set("Retry-After", retryAfterHeader(remaining))
-		w.showAuthForm(wr, r, authLockoutMessage(remaining))
-		return
-	}
+	_, authLabel := w.authClientIdentity(r)
 
 	password := r.FormValue("password")
 	if password == "" {
@@ -112,7 +108,7 @@ func (w *WebInterface) checkPassword(wr http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		log.Println("Пароль администратора установлен")
+		log.Printf("Auth: пароль администратора установлен (source=%s)", authLabel)
 		w.clearAuthFailures(r)
 		w.startSession(wr, r)
 		return
@@ -121,11 +117,17 @@ func (w *WebInterface) checkPassword(wr http.ResponseWriter, r *http.Request) {
 	// Сравниваем хеши за постоянное время.
 	inputHash := HashPassword(password)
 	if subtle.ConstantTimeCompare([]byte(inputHash), []byte(w.config.PasswordHash)) != 1 {
-		w.recordAuthFailure(r)
+		count, blacklisted, _, _ := w.recordAuthFailure(r)
+		log.Printf("Auth: неуспешная попытка входа source=%s attempts=%d/%d", authLabel, count, authMaxFailures)
+		if blacklisted {
+			http.Error(wr, "Forbidden", http.StatusForbidden)
+			return
+		}
 		w.showAuthForm(wr, r, "Неверный пароль")
 		return
 	}
 
+	log.Printf("Auth: успешный вход source=%s", authLabel)
 	w.clearAuthFailures(r)
 	w.startSession(wr, r)
 }

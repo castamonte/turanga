@@ -26,7 +26,7 @@ import (
 
 // version — версия программы. Меняйте её здесь; при сборке можно
 // переопределить через -ldflags "-X main.version=...".
-var version = "v0.4"
+var version = "v0.4.1"
 
 // appDescription — краткое описание программы для справки.
 const appDescription = "Turanga — OPDS-библиотека с обменом книгами через I2P и Nostr."
